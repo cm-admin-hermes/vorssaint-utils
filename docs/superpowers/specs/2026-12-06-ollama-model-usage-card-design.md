@@ -102,3 +102,19 @@ better one; chose **B, the "when you use AI" heatmap**.
 - Reader change: replace the flat 24-hour histogram with a **7×24
   `weekdayHours` grid** (weekday from the locale calendar); keep `periods` for the
   caption.
+
+---
+
+## Revision 2026-12-06c — sleeker / glanceable
+Cineth: "more sleek and more useful … better to understand at a glance."
+Calls (view-only; the 7x24 reader grid is unchanged, folded 24→6 in the view):
+
+- **Insight headline** under the header: one plain-English line — the peak
+  weekday-window and the quietest slot ("Peak: … · Quietest: … — run jobs here").
+  This replaces reading 168 cells to find the pattern.
+- **Grid coarsened to 7 days x 6 four-hour bands** (00/04/08/12/16/20): 42 larger
+  cells instead of 168 tiny ones. Weekday-hours are summed into bands in the view.
+- **Polish:** rounded cells, small gaps, empty cells dimmed to a faint grid so used
+  bands stand out; a compact gradient legend in the header; the top-models caption
+  demoted to a smaller secondary line.
+- Empty/nil grid still -> `text.noActivity`.
