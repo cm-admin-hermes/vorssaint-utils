@@ -823,118 +823,192 @@ private struct NotchAgentShareCard: View {
 
 // MARK: Ollama models
 
-/// Ollama Cloud's usage as a weekday × hour heatmap, read from Hermes' own
-/// state database: seven rows (Monday first) by twenty-four columns, each cell
-/// shaded by the tokens spent in that slot over the last 30 days. A line names
-/// the top models and the window total, and the quietest three-hour stretch is
-/// outlined as the slot to run a heavy job in. Nothing is claimed until a
-/// reading has landed.
+/// Ollama Cloud's usage folded into a glanceable weekday × four-hour-band
+/// heatmap, read from Hermes' own state database: seven rows (Monday first)
+/// by six bands (00/04/08/12/16/20), each cell shaded by the tokens spent in
+/// that stretch over the last 30 days. A plain-English headline names the
+/// heaviest band and the quietest three-hour slot to run a job in, so the
+/// pattern reads without counting cells; a smaller line keeps the top models
+/// and the window total. Nothing is claimed until a reading has landed.
 private struct NotchAgentOllamaModelsCard: View {
     let snapshot: AgentUsageSnapshot
     let period: AgentPeriod
     let text: NotchAgentStrings
 
-    private static let hourSpacing: CGFloat = 2
-    private static let weekdayWidth: CGFloat = 18
+    /// Four hours per band, six bands across the day.
+    private static let bandWidth = 4
+    private static let bandCount = 6
+    private static let bandGap: CGFloat = 2
+    private static let weekdayWidth: CGFloat = 20
 
     var body: some View {
         let models = snapshot.hermesModels
-        let grid = models?.weekdayHours ?? []
-        let empty = grid.count != 7 || grid.allSatisfy { $0.allSatisfy { $0.tokens.total == 0 } }
+        let hours = models?.weekdayHours ?? []
+        let bands = fold(hours)
+        let empty = bands.isEmpty || bands.allSatisfy { $0.allSatisfy { $0 == 0 } }
         NotchAgentCardChrome {
-            VStack(alignment: .leading, spacing: 6) {
+            VStack(alignment: .leading, spacing: 3) {
                 NotchAgentCardHeader(title: text.card(.ollamamodels),
                                      symbol: NotchAgentCard.ollamamodels.symbol,
                                      tint: AgentProvider.ollama.tint) {
-                    if !empty { scaleHint }
+                    if !empty { legend }
                 }
                 if empty {
                     Text(text.noActivity).font(.system(size: 10.5)).foregroundStyle(.secondary)
                 } else {
-                    heatmap(grid)
+                    headline(hours: hours, bands: bands)
+                    bandGrid(bands)
                     caption(models)
                 }
             }
         }
     }
 
-    /// The light-to-dark scale the cells are read against.
-    private var scaleHint: some View {
+    /// Seven rows of twenty-four hours summed into six four-hour bands, so the
+    /// eye reads forty-two cells instead of a hundred and sixty-eight.
+    private func fold(_ hours: [[AgentTotals]]) -> [[Int]] {
+        guard hours.count == 7, hours.allSatisfy({ $0.count == 24 }) else { return [] }
+        return hours.map { row in
+            (0..<Self.bandCount).map { band in
+                (band * Self.bandWidth..<band * Self.bandWidth + Self.bandWidth)
+                    .reduce(0) { $0 + row[$1].tokens.total }
+            }
+        }
+    }
+
+    /// A compact light-to-dark key for the cells.
+    private var legend: some View {
         HStack(spacing: 3) {
-            Text("less").font(.system(size: 8.5, weight: .medium)).foregroundStyle(.tertiary)
             ForEach(0..<4, id: \.self) { step in
                 RoundedRectangle(cornerRadius: 1.5, style: .continuous)
-                    .fill(AgentProvider.ollama.tint.opacity([0.16, 0.4, 0.62, 0.9][step]))
+                    .fill(AgentProvider.ollama.tint.opacity([0.10, 0.38, 0.64, 0.95][step]))
                     .frame(width: 7, height: 7)
             }
-            Text("more").font(.system(size: 8.5, weight: .medium)).foregroundStyle(.tertiary)
         }
         .accessibilityHidden(true)
     }
 
-    /// Seven rows of twenty-four square cells, Monday first, with the quietest
-    /// three-hour stretch outlined as the recommended slot.
-    private func heatmap(_ grid: [[AgentTotals]]) -> some View {
-        let peak = max(grid.flatMap { $0.map { $0.tokens.total } }.max() ?? 0, 1)
-        let best = quietestHours(grid)
+    /// One plain-English line: when the quota goes, and the quietest stretch to
+    /// start a heavy job in, so the pattern is not read off forty-two cells.
+    private func headline(hours: [[AgentTotals]], bands: [[Int]]) -> some View {
+        let peakBand = heaviestBand(bands)
+        var reading = "Peak: " + heavyDays(bands, band: peakBand) + " "
+            + window(peakBand * Self.bandWidth, span: Self.bandWidth)
+        if let quiet = quietestHours(hours) {
+            reading += " · Quietest: " + quietLabel(hours, start: quiet) + " " + window(quiet, span: 3)
+        }
+        reading += " — run jobs here"
+        return Text(reading)
+            .font(.system(size: 9.5, weight: .medium))
+            .foregroundStyle(.secondary)
+            .lineLimit(1)
+            .truncationMode(.tail)
+            .frame(height: 11, alignment: .leading)
+            .accessibilityLabel(reading)
+    }
+
+    /// The four-hour band the week spends most in.
+    private func heaviestBand(_ bands: [[Int]]) -> Int {
+        var best = 0, bestSum = -1
+        for band in 0..<Self.bandCount {
+            let sum = bands.reduce(0) { $0 + $1[band] }
+            if sum > bestSum { bestSum = sum; best = band }
+        }
+        return best
+    }
+
+    /// The weekdays carrying the peak band, as compact names: a run reads as a
+    /// range, scattered days as a list.
+    private func heavyDays(_ bands: [[Int]], band: Int) -> String {
+        let values = bands.map { $0[band] }
+        let threshold = max(1, (values.max() ?? 0) / 2)
+        let heavy = (0..<7).filter { values[$0] >= threshold && values[$0] > 0 }
+        let names = weekdayNames()
+        guard let first = heavy.first, let last = heavy.last else { return names[0] }
+        if heavy.count == 1 { return names[first] }
+        if last - first == heavy.count - 1 { return names[first] + "–" + names[last] }
+        return heavy.map { names[$0] }.joined(separator: ", ")
+    }
+
+    /// The quietest weekday for the recommended window, so the line can name a
+    /// day to run it.
+    private func quietLabel(_ hours: [[AgentTotals]], start: Int) -> String {
+        var best = 0, bestSum = Int.max
+        for row in 0..<7 {
+            let sum = (start..<start + 3).reduce(0) { $0 + hours[row][$1].tokens.total }
+            if sum < bestSum { bestSum = sum; best = row }
+        }
+        return weekdayNames()[best]
+    }
+
+    /// "HH:00–HH:00" for a stretch that may wrap past midnight.
+    private func window(_ start: Int, span: Int) -> String {
+        String(format: "%02d:00–%02d:00", start % 24, (start + span) % 24)
+    }
+
+    /// Monday-first weekday names in the reader's language.
+    private func weekdayNames() -> [String] {
+        let symbols = Calendar.autoupdatingCurrent.shortWeekdaySymbols
+        guard symbols.count == 7 else { return ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"] }
+        // The symbols run Sunday first; shift so Monday is the top row.
+        return (0..<7).map { symbols[($0 + 1) % 7] }
+    }
+
+    /// Seven weekday rows against six four-hour bands: rounded cells with a
+    /// small gap, empty bands left as a faint grid so the used ones stand out.
+    private func bandGrid(_ bands: [[Int]]) -> some View {
+        let peak = max(bands.flatMap { $0 }.max() ?? 0, 1)
         let symbols = weekdaySymbols()
         let tint = AgentProvider.ollama.tint
         return GeometryReader { proxy in
-            let spacing = Self.hourSpacing
-            let cell = max(2, min((proxy.size.width - Self.weekdayWidth - spacing * 23) / 24,
-                                  (proxy.size.height - spacing * 6) / 7))
+            let spacing = Self.bandGap
+            let rows = CGFloat(bands.count)
+            let labelHeight: CGFloat = 8
+            let cellHeight = max(3, (proxy.size.height - labelHeight - spacing * rows) / rows)
+            let cellWidth = max(6, (proxy.size.width - Self.weekdayWidth
+                                    - spacing * CGFloat(Self.bandCount - 1)) / CGFloat(Self.bandCount))
             VStack(spacing: spacing) {
-                ForEach(0..<7, id: \.self) { row in
+                HStack(spacing: spacing) {
+                    Color.clear.frame(width: Self.weekdayWidth, height: labelHeight)
+                    ForEach(0..<Self.bandCount, id: \.self) { band in
+                        Text(String(format: "%02d", band * Self.bandWidth))
+                            .font(.system(size: 7, weight: .medium))
+                            .foregroundStyle(.tertiary)
+                            .frame(width: cellWidth, height: labelHeight)
+                    }
+                }
+                ForEach(0..<bands.count, id: \.self) { row in
                     HStack(spacing: spacing) {
                         Text(symbols[row])
                             .font(.system(size: 7.5, weight: .medium))
                             .foregroundStyle(.tertiary)
                             .frame(width: Self.weekdayWidth, alignment: .trailing)
-                        ForEach(0..<24, id: \.self) { hour in
-                            let value = grid[row][hour].tokens.total
-                            RoundedRectangle(cornerRadius: min(2, cell / 3), style: .continuous)
-                                .fill(tint.opacity(opacity(value, peak: peak)))
+                        ForEach(0..<Self.bandCount, id: \.self) { band in
+                            let value = bands[row][band]
+                            RoundedRectangle(cornerRadius: min(2, cellHeight / 3), style: .continuous)
+                                .fill(fill(value, peak: peak, tint: tint))
                                 .overlay {
-                                    if let best, hour >= best, hour < best + 3 {
-                                        RoundedRectangle(cornerRadius: min(2, cell / 3), style: .continuous)
-                                            .strokeBorder(tint.opacity(0.95), lineWidth: 1)
+                                    if value == 0 {
+                                        RoundedRectangle(cornerRadius: min(2, cellHeight / 3), style: .continuous)
+                                            .strokeBorder(.white.opacity(0.05), lineWidth: 0.5)
                                     }
                                 }
-                                .frame(width: cell, height: cell)
+                                .frame(width: cellWidth, height: cellHeight)
                         }
                     }
                 }
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         }
-        .frame(height: 92)
+        .frame(maxHeight: .infinity)
         .accessibilityHidden(true)
     }
 
-    /// The top models and the window total for the shown period, with the
-    /// recommended quiet hours beside them.
-    private func caption(_ models: AgentHermesModels?) -> some View {
-        var shares = models?.periods[period] ?? []
-        if shares.isEmpty { shares = models?.periods[.month] ?? [] }
-        let names = shares.prefix(3).map(\.name)
-        let total = shares.reduce(0) { $0 + $1.totals.tokens.total }
-        let reading = "top models: " + names.joined(separator: ", ") + " · " + text.tokens(AgentFormat.tokens(total))
-        return HStack(spacing: 6) {
-            Text(reading)
-                .font(.system(size: 9.5, weight: .medium))
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
-                .truncationMode(.middle)
-            Spacer(minLength: 4)
-            if let best = models.flatMap({ quietestHours($0.weekdayHours) }) {
-                Text("quietest " + String(format: "%02d–%02d", best, best + 2))
-                    .font(.system(size: 9.5, weight: .medium))
-                    .monospacedDigit()
-                    .foregroundStyle(.tertiary)
-                    .lineLimit(1)
-            }
-        }
-        .accessibilityLabel(reading)
+    /// A band that saw nothing stays a faint grid; the rest darken toward the
+    /// peak on the Ollama tint.
+    private func fill(_ value: Int, peak: Int, tint: Color) -> Color {
+        guard value > 0 else { return .white.opacity(0.045) }
+        return tint.opacity(0.10 + 0.85 * sqrt(Double(value) / Double(peak)))
     }
 
     /// The hour whose three-hour stretch is the least used across the week:
@@ -959,10 +1033,21 @@ private struct NotchAgentOllamaModelsCard: View {
         return (0..<7).map { symbols[($0 + 1) % 7] }
     }
 
-    /// Dim for a slot that saw nothing, darker as its tokens approach the peak.
-    private func opacity(_ value: Int, peak: Int) -> Double {
-        guard value > 0, peak > 0 else { return 0.07 }
-        return 0.12 + 0.83 * sqrt(Double(value) / Double(peak))
+    /// The top models and the window total, kept to a small secondary line.
+    private func caption(_ models: AgentHermesModels?) -> some View {
+        var shares = models?.periods[period] ?? []
+        if shares.isEmpty { shares = models?.periods[.month] ?? [] }
+        let names = shares.prefix(3).map(\.name)
+        let total = shares.reduce(0) { $0 + $1.totals.tokens.total }
+        let reading = names.isEmpty ? text.tokens(AgentFormat.tokens(total))
+            : "top models: " + names.joined(separator: ", ") + " · " + text.tokens(AgentFormat.tokens(total))
+        return Text(reading)
+            .font(.system(size: 8.5, weight: .medium))
+            .foregroundStyle(.tertiary)
+            .lineLimit(1)
+            .truncationMode(.middle)
+            .frame(height: 10, alignment: .leading)
+            .accessibilityLabel(reading)
     }
 }
 
