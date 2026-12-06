@@ -35,6 +35,9 @@ final class AgentUsageStore {
     private var replies: [String: Date] = [:]
     /// Off while the logs are first read, so history never replays as news.
     var reportsTransitions = false
+    /// Whether the local Ollama server answered for the account's allowance.
+    /// Ollama keeps no log here, so a live server is the only proof it is used.
+    var ollamaOnline = false
     /// A turn that ended longer ago than this is history found late, like a
     /// session an agent moved to its archive, not news.
     static let lateEnd: TimeInterval = 5 * 60
@@ -91,6 +94,9 @@ final class AgentUsageStore {
                 result.lastActivity[.cursor] = max(result.lastActivity[.cursor] ?? .distantPast, cursorLastActivity)
             }
         }
+        // Ollama keeps no log: a server that answered is what puts its
+        // allowance, and its page row, on the island.
+        if providers.contains(.ollama), ollamaOnline { result.seen.insert(.ollama) }
         return result
     }
 

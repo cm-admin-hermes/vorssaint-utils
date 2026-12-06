@@ -72,6 +72,8 @@ final class AgentUsageService: ObservableObject {
     private var pricesSaved: Date?
     private let claudeAccountQueue = DispatchQueue(label: "com.vorssaint.claude-limits", qos: .utility)
     private var claudeAccountRequest: AgentClaudeServer.Request?
+    /// Polls the local Ollama server for the Ollama Cloud allowance.
+    private let ollamaMonitor = AgentOllamaMonitor()
     private var claudeAccountAttempted = Date.distantPast
     /// Checks in a row that Claude Code did not answer, counted again from
     /// zero once the Mac is back online.
@@ -147,6 +149,7 @@ final class AgentUsageService: ObservableObject {
         }
         syncPrices()
         refreshClaudeLimits()
+        syncOllamaMonitor()
     }
 
     /// Stops reading while the island is away, as with the display asleep or
@@ -160,6 +163,7 @@ final class AgentUsageService: ObservableObject {
         guard running, !paused else { return }
         paused = true
         cancelClaudeLimits()
+        ollamaMonitor.stop()
         timer?.invalidate()
         timer = nil
         queue.async { [self] in
@@ -194,6 +198,7 @@ final class AgentUsageService: ObservableObject {
         guard running else { return }
         running = false
         cancelClaudeLimits()
+        ollamaMonitor.stop()
         claudeAccountAttempted = .distantPast
         claudeAccountFailure = nil
         claudeAccountUnreachable = 0
@@ -247,6 +252,28 @@ final class AgentUsageService: ObservableObject {
             checkLimits()
             schedulePublish()
         }
+    }
+
+    /// Runs the Ollama Cloud allowance monitor only while its provider is on.
+    /// The monitor polls on its own queue; the reading is stored on the usage
+    /// queue. Main thread. A server that answered is proof the provider is
+    /// used, since Ollama keeps no session log here.
+    private func syncOllamaMonitor() {
+        guard running, providers.contains(.ollama) else {
+            ollamaMonitor.stop()
+            return
+        }
+        ollamaMonitor.onUpdate = { [weak self] answered, limits in
+            guard let self else { return }
+            self.queue.async {
+                guard self.readerSession >= 0, self.enabled.contains(.ollama) else { return }
+                self.store.ollamaOnline = answered
+                if let limits { self.store.updateLimits(limits) } else { self.store.clearLimits(.ollama) }
+                self.checkLimits()
+                self.schedulePublish()
+            }
+        }
+        ollamaMonitor.start()
     }
 
     /// Reads local fallbacks immediately and asks Claude for fresh account
