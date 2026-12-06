@@ -6,13 +6,13 @@ import SQLite3
 
 /// Cineth's Ollama Cloud usage, read from Hermes' own state database: how many
 /// tokens each model spent in each of the island's periods, plus a 30-day
-/// hour-of-day histogram saying when the quota goes. Only the rows Hermes
-/// billed to Ollama Cloud are read; nothing is written and no log is touched.
+/// weekday × hour grid saying when the quota goes. Only the rows Hermes billed
+/// to Ollama Cloud are read; nothing is written and no log is touched.
 struct AgentHermesModels: Equatable {
     /// Per-period per-model shares, keyed by the period they cover.
     var periods: [AgentPeriod: [AgentShare]] = [:]
-    /// 24 buckets, index = local hour of day, over the last 30 days.
-    var hours: [AgentTotals] = []
+    /// 7 rows (Monday first) × 24 columns (hour 0...23) over the last 30 days.
+    var weekdayHours: [[AgentTotals]] = []
     /// When the reading was taken; nil while nothing has been read.
     var readAt: Date?
 }
@@ -96,7 +96,7 @@ enum AgentHermesModelsSource {
         sqlite3_bind_double(stmt, 1, monthStart.timeIntervalSince1970)
 
         var models: [AgentPeriod: [String: AgentShare]] = [:]
-        var hours = Array(repeating: AgentTotals(), count: 24)
+        var weekdayHours = Array(repeating: Array(repeating: AgentTotals(), count: 24), count: 7)
         while sqlite3_step(stmt) == SQLITE_ROW {
             guard let model = text(stmt, 0), sqlite3_column_type(stmt, 7) != SQLITE_NULL else { continue }
             let seen = sqlite3_column_double(stmt, 7)
@@ -118,11 +118,15 @@ enum AgentHermesModelsSource {
                 models[period, default: [:]][model] = share
             }
 
-            // The strip is an hour-of-day reading over the whole window.
-            let hour = calendar.component(.hour, from: Date(timeIntervalSince1970: seen))
-            if hours.indices.contains(hour) {
-                hours[hour].tokens += tokens
-                hours[hour].requests += requests
+            // The grid reads each row in its own local weekday and hour, with
+            // Monday as the first row: Calendar counts Sunday as one.
+            let date = Date(timeIntervalSince1970: seen)
+            let hour = calendar.component(.hour, from: date)
+            let weekday = calendar.component(.weekday, from: date)
+            let row = (weekday - 2 + 7) % 7
+            if weekdayHours.indices.contains(row), weekdayHours[row].indices.contains(hour) {
+                weekdayHours[row][hour].tokens += tokens
+                weekdayHours[row][hour].requests += requests
             }
         }
 
@@ -130,7 +134,7 @@ enum AgentHermesModelsSource {
         for period in AgentPeriod.allCases {
             periods[period] = AgentUsageSummary.sorted(models[period].map { Array($0.values) } ?? [], byCost: false)
         }
-        return AgentHermesModels(periods: periods, hours: hours, readAt: now)
+        return AgentHermesModels(periods: periods, weekdayHours: weekdayHours, readAt: now)
     }
 
     private static func text(_ stmt: OpaquePointer?, _ column: Int32) -> String? {

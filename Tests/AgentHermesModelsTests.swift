@@ -6,7 +6,8 @@ import SQLite3
 
 /// Ollama Cloud's per-model usage is read from Hermes' own state database.
 /// Only the rows billed to Ollama Cloud count, each folded by the period of
-/// its own `last_seen`, and a missing database reads as nil, not zero.
+/// its own `last_seen` and by its own weekday and hour, and a missing database
+/// reads as nil, not zero.
 enum AgentHermesModelsTests {
     static func run(_ suite: TestSuite) {
         let home = FileManager.default.temporaryDirectory.appending(path: "vorss-hermes-\(UUID().uuidString)")
@@ -20,6 +21,9 @@ enum AgentHermesModelsTests {
         let yesterday = calendar.date(byAdding: .day, value: -1, to: today)!
         let todaySeen = today.addingTimeInterval(9 * 3600 + 30 * 60)
         let yesterdaySeen = yesterday.addingTimeInterval(10 * 3600)
+        // A known Monday at 23:00 local, five days back and so inside the month.
+        let monday = calendar.date(byAdding: .day, value: -5, to: today)!
+        let mondaySeen = monday.addingTimeInterval(23 * 3600)
 
         // No database yet: a missing file reads as nil, never as zero usage.
         suite.expect(AgentHermesModelsSource.read(home: home, now: now, calendar: calendar) == nil,
@@ -47,6 +51,8 @@ enum AgentHermesModelsTests {
         VALUES ('s3', 'gpt-x', 'openrouter', 9, 5000, 5000, 0, 0, 0, \(todaySeen.timeIntervalSince1970), \(todaySeen.timeIntervalSince1970));
         INSERT INTO session_model_usage (session_id, model, billing_provider, api_call_count, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, reasoning_tokens, first_seen, last_seen)
         VALUES ('s4', 'glm-5.3', 'ollama-cloud', 2, 40, 4, 0, 0, 0, NULL, NULL);
+        INSERT INTO session_model_usage (session_id, model, billing_provider, api_call_count, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, reasoning_tokens, first_seen, last_seen)
+        VALUES ('s5', 'minimax-m3.1-flash', 'ollama-cloud', 3, 50, 0, 0, 0, 0, \(mondaySeen.timeIntervalSince1970), \(mondaySeen.timeIntervalSince1970));
         """
         let created = sqlite3_exec(handle, schema, nil, nil, nil) == SQLITE_OK
         sqlite3_close(handle)
@@ -66,18 +72,31 @@ enum AgentHermesModelsTests {
 
         let weekModels = reading.periods[.week] ?? []
         let monthModels = reading.periods[.month] ?? []
-        suite.expect(weekModels.count == 1 && weekModels.first?.totals.tokens.total == 1230
-                        && monthModels.count == 1 && monthModels.first?.totals.tokens.total == 1230,
-                     "the week and month fold the model's rows from both days together")
+        suite.expect(weekModels.count == 2 && weekModels.first?.id == "deepseek-v4.1-flash"
+                        && weekModels.reduce(0) { $0 + $1.totals.tokens.total } == 1280
+                        && monthModels.count == 2 && monthModels.reduce(0) { $0 + $1.totals.tokens.total } == 1280,
+                     "the week and month fold every model's rows from all three days together")
 
         let listed = (reading.periods[.month] ?? []).map(\.id)
         suite.expect(!listed.contains("gpt-x") && !listed.contains("glm-5.3"),
                      "another provider's rows and rows with no timestamps stay out")
 
-        suite.expect(reading.hours.count == 24 && reading.hours[9].tokens.total == 130
-                        && reading.hours[10].tokens.total == 1100
-                        && reading.hours.reduce(0) { $0 + $1.tokens.total } == 1230,
-                     "the hour strip has 24 buckets and counts each row in its own local hour")
+        let grid = reading.weekdayHours
+        suite.expect(grid.count == 7 && grid.allSatisfy { $0.count == 24 },
+                     "the weekday-hour grid is seven rows of twenty-four hours")
+        // Monday 23:00 lands on row 0 (Monday first), hour 23.
+        suite.expect(grid[0][23].tokens.total == 50 && grid[0][23].requests == 3,
+                     "a Monday 23:00 row lands on the first row's last hour")
+        let used = grid.enumerated().flatMap { row, hours in
+            hours.enumerated().compactMap { hour, totals in
+                totals.tokens.total > 0 ? (row, hour, totals.tokens.total) : nil
+            }
+        }
+        suite.expect(used.count == 3
+                        && used.contains { $0.0 == 5 && $0.1 == 9 && $0.2 == 130 }
+                        && used.contains { $0.0 == 4 && $0.1 == 10 && $0.2 == 1100 }
+                        && used.contains { $0.0 == 0 && $0.1 == 23 && $0.2 == 50 },
+                     "each row is bucketed by its own local weekday and hour, Monday first")
         suite.expect(reading.readAt != nil, "a reading records when it was taken")
     }
 }

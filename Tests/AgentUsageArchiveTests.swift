@@ -371,7 +371,7 @@ enum AgentUsageArchiveTests {
         let hermes = AgentHermesModels(
             periods: [.today: [AgentShare(id: "deepseek-v4.1-flash", name: "deepseek-v4.1-flash",
                                           provider: .ollama, totals: AgentTotals(tokens: AgentTokens(input: 12, output: 3), requests: 2))]],
-            hours: Array(repeating: AgentTotals(), count: 24), readAt: now)
+            weekdayHours: Array(repeating: Array(repeating: AgentTotals(), count: 24), count: 7), readAt: now)
         let modelStore = AgentUsageStore()
         modelStore.applyHermesModels(hermes)
         suite.expect(modelStore.hermesModels == hermes && !modelStore.saved.records.contains { $0.record.provider == .ollama },
