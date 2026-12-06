@@ -147,6 +147,7 @@ struct NotchAgentStrings {
         case .projects: return projectsCard
         case .activity: return activityCard
         case .resets: return resetsCard
+        case .ollamamodels: return "Ollama models"
         }
     }
 

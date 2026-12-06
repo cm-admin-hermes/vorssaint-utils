@@ -138,6 +138,8 @@ struct NotchAgentsView: View {
             NotchAgentActivityCard(snapshot: snapshot, text: text)
         case .resets:
             NotchAgentResetsCard(now: now, text: text, showsDefaultAccount: tile.namesDefaultAccount)
+        case .ollamamodels:
+            NotchAgentOllamaModelsCard(snapshot: snapshot, period: shown, text: text)
         }
     }
 
@@ -816,6 +818,102 @@ private struct NotchAgentShareCard: View {
         .frame(height: 14)
         .accessibilityRepresentation { Text(verbatim: reading) }
         .help(reading)
+    }
+}
+
+// MARK: Ollama models
+
+/// Ollama Cloud's model usage, read from Hermes' own state database: the
+/// per-model bars the share card draws for the shown period, plus a slim
+/// hour-of-day strip saying when the quota goes and where the allowance
+/// renews. Nothing is claimed until a reading has landed.
+private struct NotchAgentOllamaModelsCard: View {
+    let snapshot: AgentUsageSnapshot
+    let period: AgentPeriod
+    let text: NotchAgentStrings
+
+    var body: some View {
+        let models = snapshot.hermesModels
+        let shares = models?.periods[period] ?? []
+        NotchAgentCardChrome {
+            VStack(alignment: .leading, spacing: 6) {
+                NotchAgentCardHeader(title: text.card(.ollamamodels), symbol: NotchAgentCard.ollamamodels.symbol)
+                if let models {
+                    if shares.isEmpty {
+                        Text(text.noActivity).font(.system(size: 10.5)).foregroundStyle(.secondary)
+                    } else {
+                        rows(shares)
+                    }
+                    if !models.hours.isEmpty { hourStrip(models.hours) }
+                } else {
+                    Text(text.noActivity).font(.system(size: 10.5)).foregroundStyle(.secondary)
+                }
+            }
+        }
+    }
+
+    /// The top models by tokens, the rest left to the tooltip of each bar.
+    private func rows(_ shares: [AgentShare]) -> some View {
+        let shown = Array(shares.prefix(6))
+        let peak = max(shown.map { $0.totals.weight(byCost: false) }.max() ?? 0, .leastNonzeroMagnitude)
+        return VStack(spacing: 5) {
+            ForEach(shown) { share in row(share, peak: peak) }
+        }
+    }
+
+    private func row(_ share: AgentShare, peak: Double) -> some View {
+        let weight = share.totals.weight(byCost: false)
+        let tokens = AgentFormat.tokens(share.totals.tokens.total)
+        let tint = share.provider?.tint ?? .white
+        return HStack(spacing: 6) {
+            Text(share.name)
+                .font(.system(size: 10.5, weight: .medium))
+                .lineLimit(1)
+                .truncationMode(.middle)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            Capsule(style: .continuous)
+                .fill(tint.opacity(0.85))
+                .frame(width: max(3, 44 * weight / peak), height: 4)
+                .frame(width: 44, alignment: .leading)
+            Text(tokens)
+                .font(.system(size: 10, weight: .medium))
+                .monospacedDigit()
+                .foregroundStyle(.secondary)
+                .frame(minWidth: 40, alignment: .trailing)
+        }
+        .frame(height: 14)
+        .help(share.name + " · " + tokens)
+    }
+
+    /// A bar for each hour of the day over the last 30 days. Hours with no use
+    /// stay short and dim; an hour a window renews in is marked.
+    private func hourStrip(_ hours: [AgentTotals]) -> some View {
+        let peak = max(hours.map { $0.tokens.total }.max() ?? 0, 1)
+        let resets = resetHours()
+        return HStack(alignment: .bottom, spacing: 2) {
+            ForEach(hours.indices, id: \.self) { hour in
+                let value = hours[hour].tokens.total
+                Capsule(style: .continuous)
+                    .fill(value == 0 ? Color.secondary.opacity(0.22)
+                        : Color.accentColor.opacity(resets.contains(hour) ? 0.95 : 0.55))
+                    .frame(maxWidth: .infinity)
+                    .frame(height: value == 0 ? 3 : max(4, 16 * Double(value) / Double(peak)))
+            }
+        }
+        .frame(height: 16, alignment: .bottom)
+        .accessibilityLabel(text.card(.ollamamodels))
+    }
+
+    /// The local hours an Ollama Cloud window renews in, when one is known.
+    private func resetHours() -> Set<Int> {
+        guard let limits = snapshot.limits[.ollama] else { return [] }
+        var hours = Set<Int>()
+        for window in limits.windows {
+            if let reset = window.resetsAt {
+                hours.insert(Calendar.autoupdatingCurrent.component(.hour, from: reset))
+            }
+        }
+        return hours
     }
 }
 

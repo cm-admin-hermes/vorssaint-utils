@@ -39,6 +39,7 @@ enum NotchAgentTests {
         AgentCodexResetTests.run(suite)
         AgentClaudeServerTests.run(suite)
         AgentOllamaTests.run(suite)
+        AgentHermesModelsTests.run(suite)
         ClaudeAccountProfileTests.run(suite)
         CodexAccountLimitsTests.run(suite)
         preferences(suite)
@@ -3273,8 +3274,13 @@ enum NotchAgentTests {
 
         defaults.set("trend,unknown,trend,spend", forKey: DefaultsKey.notchAgentsCardOrder)
         defaults.set("activity,projects", forKey: DefaultsKey.notchAgentsHiddenCards)
-        suite.expect(NotchAgentSupport.cards(in: defaults) == [.trend, .spend, .limits, .live, .models, .resets],
+        suite.expect(NotchAgentSupport.cards(in: defaults) == [.trend, .spend, .limits, .live, .models, .resets, .ollamamodels],
                      "the saved order ignores unknown and repeated cards and appends new ones")
+        suite.expect(NotchAgentCard.allCases.last == .ollamamodels
+                        && NotchAgentCard.ollamamodels.fullWidth && NotchAgentCard.ollamamodels.followsPeriod
+                        && NotchAgentCard.ollamamodels.symbol == "chart.bar.xaxis"
+                        && NotchAgentStrings.enUS.card(.ollamamodels) == "Ollama models",
+                     "the Ollama models card is appended last, drawn full width, follows the period and names itself")
         defaults.set(false, forKey: DefaultsKey.notchAgentsCodex)
         suite.expect(NotchAgentSupport.providers(in: defaults) == [.claude, .opencode, .copilot, .cursor, .ollama], "an agent can be left out")
         defaults.set(false, forKey: DefaultsKey.notchAgentsOpenCode)
@@ -3346,7 +3352,7 @@ enum NotchAgentTests {
                         .map(\.card) == [.live], "another provider's usage cannot unlock Cursor history")
         cursorHistory.days[0].byProvider[.cursor] = usage
         suite.expect(NotchAgentSupport.tiles(cards: NotchAgentCard.allCases, providers: [.cursor], snapshot: cursorHistory)
-                        .map(\.card) == [.spend, .live, .trend, .models, .projects, .activity],
+                        .map(\.card) == [.spend, .live, .trend, .models, .projects, .activity, .ollamamodels],
                      "recorded Cursor tokens enable history without offering plan limits or resets")
         let allProviders = AgentProvider.allCases
         let active = AgentLiveSession(id: "active", provider: .cursor, started: .now, lastActivity: .now,
@@ -3364,7 +3370,7 @@ enum NotchAgentTests {
                      "cards pair in reading order, and charts and lone cards take the row")
         suite.expect(NotchAgentSupport.rows([limits, codex], width: 330) == [[limits], [codex]],
                      "a narrow island stacks every card")
-        suite.expect(NotchAgentCard.allCases.filter(\.followsPeriod) == [.spend, .trend, .models, .projects],
+        suite.expect(NotchAgentCard.allCases.filter(\.followsPeriod) == [.spend, .trend, .models, .projects, .ollamamodels],
                      "the period in the island's top row covers spending, the trend, models and projects")
         suite.expect(NotchAgentSupport.contentHeight([[limits, codex], [trend]])
                         == NotchAgentSupport.cardHeight + NotchAgentSupport.spacing + NotchAgentSupport.chartHeight
