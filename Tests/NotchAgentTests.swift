@@ -3279,7 +3279,7 @@ enum NotchAgentTests {
         suite.expect(NotchAgentCard.allCases.last == .ollamamodels
                         && NotchAgentCard.ollamamodels.fullWidth && NotchAgentCard.ollamamodels.followsPeriod
                         && NotchAgentCard.ollamamodels.symbol == "chart.bar.xaxis"
-                        && NotchAgentStrings.enUS.card(.ollamamodels) == "Ollama models",
+                        && NotchAgentStrings.enUS.card(.ollamamodels) == "Ollama usage",
                      "the Ollama models card is appended last, drawn full width, follows the period and names itself")
         defaults.set(false, forKey: DefaultsKey.notchAgentsCodex)
         suite.expect(NotchAgentSupport.providers(in: defaults) == [.claude, .opencode, .copilot, .cursor, .ollama], "an agent can be left out")

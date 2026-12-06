@@ -823,97 +823,146 @@ private struct NotchAgentShareCard: View {
 
 // MARK: Ollama models
 
-/// Ollama Cloud's model usage, read from Hermes' own state database: the
-/// per-model bars the share card draws for the shown period, plus a slim
-/// hour-of-day strip saying when the quota goes and where the allowance
-/// renews. Nothing is claimed until a reading has landed.
+/// Ollama Cloud's usage as a weekday × hour heatmap, read from Hermes' own
+/// state database: seven rows (Monday first) by twenty-four columns, each cell
+/// shaded by the tokens spent in that slot over the last 30 days. A line names
+/// the top models and the window total, and the quietest three-hour stretch is
+/// outlined as the slot to run a heavy job in. Nothing is claimed until a
+/// reading has landed.
 private struct NotchAgentOllamaModelsCard: View {
     let snapshot: AgentUsageSnapshot
     let period: AgentPeriod
     let text: NotchAgentStrings
 
+    private static let hourSpacing: CGFloat = 2
+    private static let weekdayWidth: CGFloat = 18
+
     var body: some View {
         let models = snapshot.hermesModels
-        let shares = models?.periods[period] ?? []
+        let grid = models?.weekdayHours ?? []
+        let empty = grid.count != 7 || grid.allSatisfy { $0.allSatisfy { $0.tokens.total == 0 } }
         NotchAgentCardChrome {
             VStack(alignment: .leading, spacing: 6) {
-                NotchAgentCardHeader(title: text.card(.ollamamodels), symbol: NotchAgentCard.ollamamodels.symbol)
-                if let models {
-                    if shares.isEmpty {
-                        Text(text.noActivity).font(.system(size: 10.5)).foregroundStyle(.secondary)
-                    } else {
-                        rows(shares)
-                    }
-                    if !models.hours.isEmpty { hourStrip(models.hours) }
-                } else {
+                NotchAgentCardHeader(title: text.card(.ollamamodels),
+                                     symbol: NotchAgentCard.ollamamodels.symbol,
+                                     tint: AgentProvider.ollama.tint) {
+                    if !empty { scaleHint }
+                }
+                if empty {
                     Text(text.noActivity).font(.system(size: 10.5)).foregroundStyle(.secondary)
+                } else {
+                    heatmap(grid)
+                    caption(models)
                 }
             }
         }
     }
 
-    /// The top models by tokens, the rest left to the tooltip of each bar.
-    private func rows(_ shares: [AgentShare]) -> some View {
-        let shown = Array(shares.prefix(6))
-        let peak = max(shown.map { $0.totals.weight(byCost: false) }.max() ?? 0, .leastNonzeroMagnitude)
-        return VStack(spacing: 5) {
-            ForEach(shown) { share in row(share, peak: peak) }
+    /// The light-to-dark scale the cells are read against.
+    private var scaleHint: some View {
+        HStack(spacing: 3) {
+            Text("less").font(.system(size: 8.5, weight: .medium)).foregroundStyle(.tertiary)
+            ForEach(0..<4, id: \.self) { step in
+                RoundedRectangle(cornerRadius: 1.5, style: .continuous)
+                    .fill(AgentProvider.ollama.tint.opacity([0.16, 0.4, 0.62, 0.9][step]))
+                    .frame(width: 7, height: 7)
+            }
+            Text("more").font(.system(size: 8.5, weight: .medium)).foregroundStyle(.tertiary)
         }
+        .accessibilityHidden(true)
     }
 
-    private func row(_ share: AgentShare, peak: Double) -> some View {
-        let weight = share.totals.weight(byCost: false)
-        let tokens = AgentFormat.tokens(share.totals.tokens.total)
-        let tint = share.provider?.tint ?? .white
+    /// Seven rows of twenty-four square cells, Monday first, with the quietest
+    /// three-hour stretch outlined as the recommended slot.
+    private func heatmap(_ grid: [[AgentTotals]]) -> some View {
+        let peak = max(grid.flatMap { $0.map { $0.tokens.total } }.max() ?? 0, 1)
+        let best = quietestHours(grid)
+        let symbols = weekdaySymbols()
+        let tint = AgentProvider.ollama.tint
+        return GeometryReader { proxy in
+            let spacing = Self.hourSpacing
+            let cell = max(2, min((proxy.size.width - Self.weekdayWidth - spacing * 23) / 24,
+                                  (proxy.size.height - spacing * 6) / 7))
+            VStack(spacing: spacing) {
+                ForEach(0..<7, id: \.self) { row in
+                    HStack(spacing: spacing) {
+                        Text(symbols[row])
+                            .font(.system(size: 7.5, weight: .medium))
+                            .foregroundStyle(.tertiary)
+                            .frame(width: Self.weekdayWidth, alignment: .trailing)
+                        ForEach(0..<24, id: \.self) { hour in
+                            let value = grid[row][hour].tokens.total
+                            RoundedRectangle(cornerRadius: min(2, cell / 3), style: .continuous)
+                                .fill(tint.opacity(opacity(value, peak: peak)))
+                                .overlay {
+                                    if let best, hour >= best, hour < best + 3 {
+                                        RoundedRectangle(cornerRadius: min(2, cell / 3), style: .continuous)
+                                            .strokeBorder(tint.opacity(0.95), lineWidth: 1)
+                                    }
+                                }
+                                .frame(width: cell, height: cell)
+                        }
+                    }
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+        }
+        .frame(height: 92)
+        .accessibilityHidden(true)
+    }
+
+    /// The top models and the window total for the shown period, with the
+    /// recommended quiet hours beside them.
+    private func caption(_ models: AgentHermesModels?) -> some View {
+        var shares = models?.periods[period] ?? []
+        if shares.isEmpty { shares = models?.periods[.month] ?? [] }
+        let names = shares.prefix(3).map(\.name)
+        let total = shares.reduce(0) { $0 + $1.totals.tokens.total }
+        let reading = "top models: " + names.joined(separator: ", ") + " · " + text.tokens(AgentFormat.tokens(total))
         return HStack(spacing: 6) {
-            Text(share.name)
-                .font(.system(size: 10.5, weight: .medium))
+            Text(reading)
+                .font(.system(size: 9.5, weight: .medium))
+                .foregroundStyle(.secondary)
                 .lineLimit(1)
                 .truncationMode(.middle)
-                .frame(maxWidth: .infinity, alignment: .leading)
-            Capsule(style: .continuous)
-                .fill(tint.opacity(0.85))
-                .frame(width: max(3, 44 * weight / peak), height: 4)
-                .frame(width: 44, alignment: .leading)
-            Text(tokens)
-                .font(.system(size: 10, weight: .medium))
-                .monospacedDigit()
-                .foregroundStyle(.secondary)
-                .frame(minWidth: 40, alignment: .trailing)
-        }
-        .frame(height: 14)
-        .help(share.name + " · " + tokens)
-    }
-
-    /// A bar for each hour of the day over the last 30 days. Hours with no use
-    /// stay short and dim; an hour a window renews in is marked.
-    private func hourStrip(_ hours: [AgentTotals]) -> some View {
-        let peak = max(hours.map { $0.tokens.total }.max() ?? 0, 1)
-        let resets = resetHours()
-        return HStack(alignment: .bottom, spacing: 2) {
-            ForEach(hours.indices, id: \.self) { hour in
-                let value = hours[hour].tokens.total
-                Capsule(style: .continuous)
-                    .fill(value == 0 ? Color.secondary.opacity(0.22)
-                        : Color.accentColor.opacity(resets.contains(hour) ? 0.95 : 0.55))
-                    .frame(maxWidth: .infinity)
-                    .frame(height: value == 0 ? 3 : max(4, 16 * Double(value) / Double(peak)))
+            Spacer(minLength: 4)
+            if let best = models.flatMap({ quietestHours($0.weekdayHours) }) {
+                Text("quietest " + String(format: "%02d–%02d", best, best + 2))
+                    .font(.system(size: 9.5, weight: .medium))
+                    .monospacedDigit()
+                    .foregroundStyle(.tertiary)
+                    .lineLimit(1)
             }
         }
-        .frame(height: 16, alignment: .bottom)
-        .accessibilityLabel(text.card(.ollamamodels))
+        .accessibilityLabel(reading)
     }
 
-    /// The local hours an Ollama Cloud window renews in, when one is known.
-    private func resetHours() -> Set<Int> {
-        guard let limits = snapshot.limits[.ollama] else { return [] }
-        var hours = Set<Int>()
-        for window in limits.windows {
-            if let reset = window.resetsAt {
-                hours.insert(Calendar.autoupdatingCurrent.component(.hour, from: reset))
-            }
+    /// The hour whose three-hour stretch is the least used across the week:
+    /// when a heavy job fits the renewal best.
+    private func quietestHours(_ grid: [[AgentTotals]]) -> Int? {
+        guard grid.count == 7, grid.allSatisfy({ $0.count == 24 }) else { return nil }
+        var byHour = [Int](repeating: 0, count: 24)
+        for row in grid { for hour in 0..<24 { byHour[hour] += row[hour].tokens.total } }
+        var best = 0, bestSum = Int.max
+        for start in 0...21 {
+            let sum = byHour[start] + byHour[start + 1] + byHour[start + 2]
+            if sum < bestSum { bestSum = sum; best = start }
         }
-        return hours
+        return best
+    }
+
+    /// Monday-first weekday letters in the reader's language.
+    private func weekdaySymbols() -> [String] {
+        let symbols = Calendar.autoupdatingCurrent.veryShortWeekdaySymbols
+        guard symbols.count == 7 else { return ["M", "T", "W", "T", "F", "S", "S"] }
+        // The symbols run Sunday first; shift so Monday is the top row.
+        return (0..<7).map { symbols[($0 + 1) % 7] }
+    }
+
+    /// Dim for a slot that saw nothing, darker as its tokens approach the peak.
+    private func opacity(_ value: Int, peak: Int) -> Double {
+        guard value > 0, peak > 0 else { return 0.07 }
+        return 0.12 + 0.83 * sqrt(Double(value) / Double(peak))
     }
 }
 
