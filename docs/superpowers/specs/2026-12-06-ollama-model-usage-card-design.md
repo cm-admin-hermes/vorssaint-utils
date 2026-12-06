@@ -83,3 +83,22 @@ window renew*. The second chart is an hour-of-day reading, not a rate-limit map.
 ## What's left to the builder
 - Exact Swift chart primitives to match the existing `trend` card's look.
 - Query shape and indexing; whether to cache the 30-day histogram between reads.
+
+---
+
+## Revision 2026-12-06b — heatmap (option B chosen)
+Cineth saw the built card (static per-model bars + hour strip) and asked for a
+better one; chose **B, the "when you use AI" heatmap**.
+
+- The card renders a **weekday × hour heatmap**: 7 rows (Mon–Sun) × 24 columns
+  (0–23), each cell shaded by the Ollama Cloud tokens used in that slot over the
+  last 30 days. Pale cells = your cheapest hours to run AI.
+- Per-model chart dropped. **My call (changeable):** keep a one-line caption with
+  the top 3 models by tokens + the window total, so "which models" survives.
+- **My call:** accent the quietest contiguous 3-hour window as the recommended
+  slot.
+- Card id stays `ollamamodels` (prefs/tests stable); visible title becomes
+  "Ollama usage".
+- Reader change: replace the flat 24-hour histogram with a **7×24
+  `weekdayHours` grid** (weekday from the locale calendar); keep `periods` for the
+  caption.
