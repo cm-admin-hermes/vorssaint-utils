@@ -110,6 +110,9 @@ struct AgentUsageSnapshot: Equatable {
     var plans: [AgentProvider: AgentPlan] = [:]
     var live: [AgentLiveSession] = []
     var claudeBlock: AgentBlock?
+    /// Ollama Cloud's per-model usage and hour-of-day reading, read from
+    /// Hermes' own state database; nil until a reading has landed.
+    var hermesModels: AgentHermesModels?
     /// The last half hour, scaled to an hour.
     var burnRate: [AgentProvider: AgentTotals] = [:]
     var lastActivity: [AgentProvider: Date] = [:]

@@ -331,7 +331,7 @@ enum AgentUsageArchiveTests {
             ("AgentUsageArchive.Contents", labels(contents), ["providers", "store", "cursors"]),
             ("AgentUsageStore", labels(first),
              ["records", "billables", "sources", "index", "cursorCopies", "cursorUsageRevisions", "cursorUsageGeneration",
-              "summary", "limits", "codexPlan", "codexPlanObserved", "turns", "waiting", "registered", "settled", "replies", "reportsTransitions", "ollamaOnline"]),
+              "summary", "limits", "codexPlan", "codexPlanObserved", "turns", "waiting", "registered", "settled", "replies", "reportsTransitions", "ollamaOnline", "hermesModels"]),
             ("AgentUsageStore.Saved", labels(sample),
              ["records", "limits", "codexPlan", "codexPlanObserved", "turns", "waiting"]),
             ("AgentUsageStore.Saved.Record", labels(sampleRecord), ["key", "record", "billable", "sources"]),
@@ -364,6 +364,25 @@ enum AgentUsageArchiveTests {
             suite.expect(layout.stored == layout.written,
                          "every stored property of \(layout.name) has its place in the archive's layout or is listed as not kept")
         }
+
+        // The Hermes model usage is read again at each launch, like OpenCode's
+        // database: it is applied to the store and shown on the snapshot, but
+        // never saved.
+        let hermes = AgentHermesModels(
+            periods: [.today: [AgentShare(id: "deepseek-v4.1-flash", name: "deepseek-v4.1-flash",
+                                          provider: .ollama, totals: AgentTotals(tokens: AgentTokens(input: 12, output: 3), requests: 2))]],
+            hours: Array(repeating: AgentTotals(), count: 24), readAt: now)
+        let modelStore = AgentUsageStore()
+        modelStore.applyHermesModels(hermes)
+        suite.expect(modelStore.hermesModels == hermes && !modelStore.saved.records.contains { $0.record.provider == .ollama },
+                     "the Hermes model usage is kept on the store and left out of the archive")
+        let database = modelStore.snapshot(plans: [:], providers: [.ollama], now: now)
+        suite.expect(database.hermesModels == hermes
+                        && database.hermesModels?.periods[.today]?.first?.name == "deepseek-v4.1-flash",
+                     "the snapshot carries the Hermes model usage through to the card")
+        modelStore.applyHermesModels(nil)
+        suite.expect(modelStore.snapshot(plans: [:], providers: [.ollama], now: now).hermesModels == nil,
+                     "a failed read clears the Hermes model usage rather than leaving a stale chart")
     }
 
     /// OpenCode's database is read again at each launch. Nothing from it is

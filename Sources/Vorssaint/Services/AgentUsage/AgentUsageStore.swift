@@ -38,6 +38,9 @@ final class AgentUsageStore {
     /// Whether the local Ollama server answered for the account's allowance.
     /// Ollama keeps no log here, so a live server is the only proof it is used.
     var ollamaOnline = false
+    /// Ollama Cloud's per-model usage, read from Hermes' own state database.
+    /// Kept on the usage queue, like every other reading here.
+    private(set) var hermesModels: AgentHermesModels?
     /// A turn that ended longer ago than this is history found late, like a
     /// session an agent moved to its archive, not news.
     static let lateEnd: TimeInterval = 5 * 60
@@ -97,7 +100,14 @@ final class AgentUsageStore {
         // Ollama keeps no log: a server that answered is what puts its
         // allowance, and its page row, on the island.
         if providers.contains(.ollama), ollamaOnline { result.seen.insert(.ollama) }
+        result.hermesModels = hermesModels
         return result
+    }
+
+    /// Records the Ollama Cloud model usage Hermes reported. Nil clears it,
+    /// as when the database could not be read.
+    func applyHermesModels(_ models: AgentHermesModels?) {
+        hermesModels = models
     }
 
     /// Applies one file's entries and returns the turns they finished.
