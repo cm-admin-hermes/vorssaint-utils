@@ -74,6 +74,8 @@ final class AgentUsageService: ObservableObject {
     private var claudeAccountRequest: AgentClaudeServer.Request?
     /// Polls the local Ollama server for the Ollama Cloud allowance.
     private let ollamaMonitor = AgentOllamaMonitor()
+    /// Reads Ollama Cloud's per-model usage from Hermes' own state database.
+    private let hermesModelsMonitor = AgentHermesModelsMonitor()
     private var claudeAccountAttempted = Date.distantPast
     /// Checks in a row that Claude Code did not answer, counted again from
     /// zero once the Mac is back online.
@@ -150,6 +152,7 @@ final class AgentUsageService: ObservableObject {
         syncPrices()
         refreshClaudeLimits()
         syncOllamaMonitor()
+        syncHermesModels()
     }
 
     /// Stops reading while the island is away, as with the display asleep or
@@ -164,6 +167,7 @@ final class AgentUsageService: ObservableObject {
         paused = true
         cancelClaudeLimits()
         ollamaMonitor.stop()
+        hermesModelsMonitor.stop()
         timer?.invalidate()
         timer = nil
         queue.async { [self] in
@@ -199,6 +203,7 @@ final class AgentUsageService: ObservableObject {
         running = false
         cancelClaudeLimits()
         ollamaMonitor.stop()
+        hermesModelsMonitor.stop()
         claudeAccountAttempted = .distantPast
         claudeAccountFailure = nil
         claudeAccountUnreachable = 0
@@ -274,6 +279,26 @@ final class AgentUsageService: ObservableObject {
             }
         }
         ollamaMonitor.start()
+    }
+
+    /// Runs the Hermes model-usage reader only while the person is using
+    /// Ollama Cloud. The monitor reads on its own queue; the reading is
+    /// stored on the usage queue. Main thread. The state database is Cineth's
+    /// own; a missing one reads as nil and shows nothing.
+    private func syncHermesModels() {
+        guard running, providers.contains(.ollama) else {
+            hermesModelsMonitor.stop()
+            return
+        }
+        hermesModelsMonitor.onUpdate = { [weak self] models in
+            guard let self else { return }
+            self.queue.async {
+                guard self.readerSession >= 0, self.enabled.contains(.ollama) else { return }
+                self.store.applyHermesModels(models)
+                self.schedulePublish()
+            }
+        }
+        hermesModelsMonitor.start()
     }
 
     /// Reads local fallbacks immediately and asks Claude for fresh account
